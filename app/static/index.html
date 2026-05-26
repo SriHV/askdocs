@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AskDocs — RAG Q&A</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --panel: #181b24;
+      --panel-2: #20242f;
+      --border: #2a2f3c;
+      --text: #e6e8ee;
+      --muted: #9aa3b2;
+      --accent: #6c8cff;
+      --accent-2: #4f6ef0;
+      --ok: #3fb950;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.5;
+    }
+    header {
+      padding: 22px 28px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: baseline; gap: 12px;
+    }
+    header h1 { font-size: 20px; margin: 0; letter-spacing: .3px; }
+    header span { color: var(--muted); font-size: 13px; }
+    .wrap { max-width: 920px; margin: 0 auto; padding: 24px; display: grid; gap: 20px; }
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 12px; padding: 18px;
+    }
+    .card h2 { margin: 0 0 12px; font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    input[type=file] { color: var(--muted); font-size: 14px; }
+    input[type=text] {
+      flex: 1; min-width: 240px; background: var(--panel-2); border: 1px solid var(--border);
+      color: var(--text); padding: 11px 13px; border-radius: 8px; font-size: 15px;
+    }
+    button {
+      background: var(--accent-2); color: white; border: none; padding: 11px 16px;
+      border-radius: 8px; font-size: 14px; cursor: pointer; font-weight: 600;
+    }
+    button:hover { background: var(--accent); }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    .docs { display: flex; flex-direction: column; gap: 8px; }
+    .doc { display: flex; justify-content: space-between; align-items: center;
+      background: var(--panel-2); padding: 9px 12px; border-radius: 8px; font-size: 14px; }
+    .doc small { color: var(--muted); }
+    .doc .del { background: transparent; color: var(--muted); padding: 4px 8px; }
+    .doc .del:hover { color: #ff6b6b; }
+    .answer { white-space: pre-wrap; background: var(--panel-2); padding: 14px; border-radius: 8px; }
+    .citations { margin-top: 14px; display: grid; gap: 8px; }
+    .cite { background: var(--panel-2); border-left: 3px solid var(--accent); padding: 10px 12px; border-radius: 6px; }
+    .cite .meta { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+    .cite .snippet { font-size: 13px; color: #c9cedb; }
+    .hint { color: var(--muted); font-size: 13px; }
+    .badge { background: var(--panel-2); color: var(--muted); border-radius: 999px; padding: 2px 9px; font-size: 12px; }
+    .spinner { color: var(--muted); font-size: 14px; }
+    .spinner::after { content: ''; animation: dots 1.2s steps(4, end) infinite; }
+    @keyframes dots {
+      0%, 20% { content: ''; }
+      40% { content: '.'; }
+      60% { content: '..'; }
+      80%, 100% { content: '...'; }
+    }
+    .err { color: #ff8a8a; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>AskDocs</h1>
+    <span>Upload documents → ask questions → get cited answers</span>
+  </header>
+
+  <div class="wrap">
+    <div class="card">
+      <h2>1 · Add documents</h2>
+      <div class="row">
+        <input type="file" id="file" accept=".pdf,.txt,.md" />
+        <button id="uploadBtn" onclick="upload()">Upload &amp; index</button>
+        <span id="uploadMsg" class="hint"></span>
+      </div>
+      <div class="docs" id="docs" style="margin-top:14px;"></div>
+    </div>
+
+    <div class="card">
+      <h2>2 · Ask a question</h2>
+      <div class="row">
+        <input type="text" id="q" placeholder="e.g. What is the refund policy?"
+               onkeydown="if(event.key==='Enter') ask()" />
+        <button id="askBtn" onclick="ask()">Ask</button>
+      </div>
+      <div id="result" style="margin-top:16px;"></div>
+    </div>
+  </div>
+
+  <script>
+    const el = (id) => document.getElementById(id);
+
+    async function refreshDocs() {
+      const res = await fetch('/documents');
+      const data = await res.json();
+      const box = el('docs');
+      if (!data.docs.length) {
+        box.innerHTML = '<span class="hint">No documents indexed yet.</span>';
+        return;
+      }
+      box.innerHTML = data.docs.map(d => `
+        <div class="doc">
+          <span>${escapeHtml(d.filename)} <small>· ${d.chunks} chunks</small></span>
+          <button class="del" onclick="del('${d.document_id}')">remove</button>
+        </div>`).join('');
+    }
+
+    async function upload() {
+      const f = el('file').files[0];
+      if (!f) { el('uploadMsg').textContent = 'Choose a file first.'; return; }
+      const fd = new FormData();
+      fd.append('file', f);
+      el('uploadBtn').disabled = true;
+      el('uploadMsg').textContent = 'Indexing…';
+      try {
+        const res = await fetch('/documents', { method: 'POST', body: fd });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Upload failed');
+        el('uploadMsg').textContent = `Indexed ${data.chunks_added} chunks.`;
+        el('file').value = '';
+        refreshDocs();
+      } catch (e) {
+        el('uploadMsg').innerHTML = '<span class="err">⚠ ' + escapeHtml(e.message) + '</span>';
+      } finally {
+        el('uploadBtn').disabled = false;
+      }
+    }
+
+    async function del(id) {
+      await fetch('/documents/' + id, { method: 'DELETE' });
+      refreshDocs();
+    }
+
+    async function ask() {
+      const q = el('q').value.trim();
+      if (!q) return;
+      el('askBtn').disabled = true;
+      el('result').innerHTML = '<div class="spinner">Thinking</div>';
+      try {
+        const res = await fetch('/ask', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ question: q })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Request failed');
+        renderAnswer(data);
+      } catch (e) {
+        el('result').innerHTML = '<div class="answer">⚠ ' + escapeHtml(e.message) + '</div>';
+      } finally {
+        el('askBtn').disabled = false;
+      }
+    }
+
+    function renderAnswer(data) {
+      let html = `<div class="answer">${escapeHtml(data.answer)}</div>`;
+      if (data.citations && data.citations.length) {
+        html += '<div class="citations">';
+        data.citations.forEach((c, i) => {
+          html += `<div class="cite">
+            <div class="meta">[${i + 1}] ${escapeHtml(c.filename)} · chunk ${c.chunk_index}
+              <span class="badge">score ${c.score.toFixed(3)}</span></div>
+            <div class="snippet">${escapeHtml(c.snippet)}</div>
+          </div>`;
+        });
+        html += '</div>';
+      }
+      el('result').innerHTML = html;
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, m => ({
+        '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+      }[m]));
+    }
+
+    refreshDocs();
+  </script>
+</body>
+</html>
